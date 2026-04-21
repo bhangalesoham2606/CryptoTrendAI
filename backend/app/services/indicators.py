@@ -258,33 +258,80 @@ def calculate_macd(
     }
 
 
+
 # ---------------------------------------------------------------------------
-# 5. Convenience – Compute All Indicators at Once
+# 5. Relative Volume – how current volume compares to its rolling average
+# ---------------------------------------------------------------------------
+
+def calculate_relative_volume(
+    volumes:  list[float],
+    period:   int = 20,
+) -> list[Optional[float]]:
+    """
+    Computes Relative Volume (RVOL) = current_volume / avg_volume_over_period.
+
+    Interpretation:
+      RVOL > 1.5  → Strong volume spike (high conviction signal)
+      RVOL > 1.0  → Above-average volume (normal confirmation)
+      RVOL > 0.7  → Below-average (signal is weaker)
+      RVOL < 0.5  → Very low volume (likely noise — signals should be suppressed)
+
+    Args:
+        volumes: List of daily trading volumes (chronological, oldest first)
+        period:  Rolling average window (default: 20 days)
+
+    Returns:
+        List of RVOL values (same length as volumes). Early values are None.
+    """
+    if not volumes or len(volumes) < period:
+        return [None] * len(volumes)
+
+    # Use SMA of volumes as the rolling average baseline
+    vol_sma = calculate_sma(volumes, period=period)
+
+    relative: list[Optional[float]] = []
+    for i, (vol, avg) in enumerate(zip(volumes, vol_sma)):
+        if avg is None or avg == 0:
+            relative.append(None)
+        else:
+            relative.append(round(vol / avg, 4))
+
+    logger.debug(f"Relative Volume({period}) computed → {len(relative)} values")
+    return relative
+
+
+# ---------------------------------------------------------------------------
+# 6. Convenience – Compute All Indicators at Once
 # ---------------------------------------------------------------------------
 
 def compute_all_indicators(
-    prices: list[float],
-    sma_period: int = 20,
-    ema_short: int = 12,
-    ema_long: int = 26,
-    rsi_period: int = 14,
+    prices:      list[float],
+    volumes:     Optional[list[float]] = None,   # NEW: optional volume data
+    sma_period:  int = 20,
+    ema_short:   int = 12,
+    ema_long:    int = 26,
+    rsi_period:  int = 14,
     macd_signal: int = 9,
+    rvol_period: int = 20,   # Relative volume lookback
 ) -> dict:
     """
-    Runs all four indicators on the given price series in one call.
+    Runs all indicators on the given price (and optional volume) series.
 
     Args:
         prices:      List of closing prices
+        volumes:     List of daily volumes (optional — enables RVOL)
         sma_period:  SMA window (default: 20)
         ema_short:   Short EMA period (default: 12)
         ema_long:    Long  EMA period (default: 26)
         rsi_period:  RSI lookback (default: 14)
         macd_signal: MACD signal EMA period (default: 9)
+        rvol_period: Relative volume lookback (default: 20)
 
     Returns:
-        Dict containing 'sma', 'ema_short', 'ema_long', 'rsi', 'macd'
+        Dict containing all indicator series. Includes 'relative_volume'
+        if volumes were provided, otherwise that key is a list of Nones.
     """
-    logger.info(f"Computing all indicators on {len(prices)} price points")
+    logger.info(f"Computing all indicators on {len(prices)} price points (volume={'yes' if volumes else 'no'})")
 
     macd_data = calculate_macd(
         prices,
@@ -293,12 +340,19 @@ def compute_all_indicators(
         signal_period=macd_signal,
     )
 
+    # Relative volume — only if volume data is available
+    if volumes and len(volumes) == len(prices):
+        relative_volume = calculate_relative_volume(volumes, period=rvol_period)
+    else:
+        relative_volume = [None] * len(prices)
+
     return {
-        "sma":       calculate_sma(prices, period=sma_period),
-        "ema_short": calculate_ema(prices, period=ema_short),
-        "ema_long":  calculate_ema(prices, period=ema_long),
-        "rsi":       calculate_rsi(prices, period=rsi_period),
-        "macd":      macd_data["macd"],
-        "macd_signal": macd_data["signal"],
-        "macd_histogram": macd_data["histogram"],
+        "sma":              calculate_sma(prices, period=sma_period),
+        "ema_short":        calculate_ema(prices, period=ema_short),
+        "ema_long":         calculate_ema(prices, period=ema_long),
+        "rsi":              calculate_rsi(prices, period=rsi_period),
+        "macd":             macd_data["macd"],
+        "macd_signal":      macd_data["signal"],
+        "macd_histogram":   macd_data["histogram"],
+        "relative_volume":  relative_volume,     # NEW
     }

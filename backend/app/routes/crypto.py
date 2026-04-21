@@ -45,21 +45,17 @@ DAYS_DEFAULT     = 30
 # Helper – Extract closing prices from market chart data
 # ---------------------------------------------------------------------------
 
-def _extract_prices_and_timestamps(market_chart: list[dict]) -> tuple[list[float], list[str]]:
+def _extract_market_data(market_chart: list[dict]) -> tuple[list[float], list[str], list[float]]:
     """
-    Splits the market chart list into two aligned lists:
+    Splits the market chart list into three aligned lists:
       - prices     : [float, ...]
       - timestamps : [str,   ...]
-
-    Args:
-        market_chart: Output of fetch_market_chart()
-
-    Returns:
-        Tuple of (prices, timestamps)
+      - volumes    : [float, ...] (daily trading volume, 0 if unavailable)
     """
-    prices     = [entry["price"]     for entry in market_chart]
-    timestamps = [entry["timestamp"] for entry in market_chart]
-    return prices, timestamps
+    prices     = [entry["price"]          for entry in market_chart]
+    timestamps = [entry["timestamp"]      for entry in market_chart]
+    volumes    = [entry.get("volume", 0)  for entry in market_chart]  # NEW
+    return prices, timestamps, volumes
 
 
 # ---------------------------------------------------------------------------
@@ -90,7 +86,6 @@ async def get_prices(
     logger.info(f"[GET /prices] coin={coin_id}, currency={vs_currency}, days={days}")
 
     try:
-        # Fetch OHLC and current price in parallel logic (sequential for simplicity)
         ohlc_data = await fetch_ohlc(
             coin_id=coin_id,
             vs_currency=vs_currency,
@@ -102,10 +97,8 @@ async def get_prices(
         )
 
     except ValueError as e:
-        # Bad request (invalid parameters)
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
-        # Upstream API failure
         raise HTTPException(status_code=502, detail=f"Upstream error: {str(e)}")
 
     return {
@@ -193,11 +186,12 @@ async def get_indicators(
             ),
         )
 
-    prices, timestamps = _extract_prices_and_timestamps(market_chart)
+    prices, timestamps, volumes = _extract_market_data(market_chart)  # Updated
 
     try:
         indicators = compute_all_indicators(
             prices=prices,
+            volumes=volumes,      # NEW: pass volume data for RVOL
             sma_period=sma_period,
             ema_short=ema_short,
             ema_long=ema_long,
@@ -209,15 +203,17 @@ async def get_indicators(
     # Zip into a time-series format for the frontend chart
     series = [
         {
-            "timestamp":      timestamps[i],
-            "price":          prices[i],
-            "sma":            indicators["sma"][i],
-            "ema_short":      indicators["ema_short"][i],
-            "ema_long":       indicators["ema_long"][i],
-            "rsi":            indicators["rsi"][i],
-            "macd":           indicators["macd"][i],
-            "macd_signal":    indicators["macd_signal"][i],
-            "macd_histogram": indicators["macd_histogram"][i],
+            "timestamp":        timestamps[i],
+            "price":            prices[i],
+            "volume":           volumes[i],                           # NEW
+            "sma":              indicators["sma"][i],
+            "ema_short":        indicators["ema_short"][i],
+            "ema_long":         indicators["ema_long"][i],
+            "rsi":              indicators["rsi"][i],
+            "macd":             indicators["macd"][i],
+            "macd_signal":      indicators["macd_signal"][i],
+            "macd_histogram":   indicators["macd_histogram"][i],
+            "relative_volume":  indicators["relative_volume"][i],    # NEW
         }
         for i in range(len(prices))
     ]
@@ -305,12 +301,13 @@ async def get_signals(
             ),
         )
 
-    prices, timestamps = _extract_prices_and_timestamps(market_chart)
+    prices, timestamps, volumes = _extract_market_data(market_chart)  # Updated
 
-    # --- Step 2: Compute indicators ---
+    # --- Step 2: Compute indicators (now includes volume/RVOL) ---
     try:
         indicators = compute_all_indicators(
             prices=prices,
+            volumes=volumes,       # NEW
             ema_short=ema_short,
             ema_long=ema_long,
             rsi_period=rsi_period,
@@ -318,7 +315,7 @@ async def get_signals(
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
-    # --- Step 3: Generate signals ---
+    # --- Step 3: Generate signals (now includes volume confirmation) ---
     try:
         signal_series = generate_signals(
             timestamps=timestamps,
@@ -328,6 +325,7 @@ async def get_signals(
             rsi=indicators["rsi"],
             macd=indicators["macd"],
             macd_signal=indicators["macd_signal"],
+            relative_volume=indicators["relative_volume"],  # NEW
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

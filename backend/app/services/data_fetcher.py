@@ -292,17 +292,25 @@ async def fetch_market_chart(
 
     raw = response.json()
 
-    prices: list[dict] = [
-        {
+    # CoinGecko returns aligned arrays for daily data:
+    #   "prices":        [[ms, price],  ...]
+    #   "total_volumes": [[ms, volume], ...]  ← also extract this
+    prices_raw  = raw.get("prices",        [])
+    volumes_raw = raw.get("total_volumes", [])
+
+    result: list[dict] = []
+    for i, p in enumerate(prices_raw):
+        # Safely match volume by index (arrays are aligned by CoinGecko for daily)
+        volume = volumes_raw[i][1] if i < len(volumes_raw) else 0.0
+        result.append({
             "timestamp": datetime.utcfromtimestamp(p[0] / 1000).isoformat(),
             "price":     p[1],
-        }
-        for p in raw.get("prices", [])
-    ]
+            "volume":    volume,   # Daily trading volume in USD
+        })
 
-    _cache.set(cache_key, prices)
-    logger.info(f"Fetched {len(prices)} price points for '{coin_id}' → cached")
-    return prices
+    _cache.set(cache_key, result)
+    logger.info(f"Fetched {len(result)} price+volume points for '{coin_id}' → cached")
+    return result
 
 
 # ---------------------------------------------------------------------------

@@ -56,23 +56,105 @@ class SignalConfig:
     """
 
     # RSI thresholds
-    RSI_OVERBOUGHT: float = 68        # Tightened from 70 to reduce late BUYs
-    RSI_OVERSOLD:   float = 32        # Tightened from 30 to reduce late SELLs
-    RSI_NEUTRAL_HIGH: float = 60      # RSI above this = losing bullish momentum
-    RSI_NEUTRAL_LOW:  float = 40      # RSI below this = losing bearish momentum
+    RSI_OVERBOUGHT:   float = 68     # Tightened from 70 to reduce late BUYs
+    RSI_OVERSOLD:     float = 32     # Tightened from 30 to reduce late SELLs
+    RSI_NEUTRAL_HIGH: float = 60     # RSI above this = losing bullish momentum
+    RSI_NEUTRAL_LOW:  float = 40     # RSI below this = losing bearish momentum
 
     # EMA gap: minimum % separation of short and long EMAs to count as a valid crossover
-    # Prevents triggering on microscopic noise crossovers in sideways markets
-    MIN_EMA_SEPARATION_PCT: float = 0.10   # 0.10% minimum gap
+    MIN_EMA_SEPARATION_PCT: float = 0.10  # 0.10% minimum gap
 
     # Multi-bar confirmation: how many consecutive candles must confirm the crossover
-    CONFIRMATION_BARS: int = 2    # 2 consecutive bars required (reduces whipsaws)
+    CONFIRMATION_BARS: int = 2   # 2 consecutive bars required
 
     # Signal cooldown: after a BUY or SELL, ignore the same signal for N candles
-    COOLDOWN_BARS: int = 5        # 5-candle cooldown window
+    COOLDOWN_BARS: int = 5       # 5-candle cooldown window
 
     # Minimum confidence: signals below this score are silently downgraded to HOLD
-    MIN_CONFIDENCE: int = 40      # Weak signals are discarded
+    MIN_CONFIDENCE: int = 40     # Weak signals are discarded
+
+    # ── NEW: Volume confirmation (Layer 9) ──────────────────────────────────
+    # Minimum relative volume to allow a signal (below = very low volume → block)
+    MIN_RELATIVE_VOLUME: float = 0.50   # Hard block if RVOL < 0.5 (50% of average)
+    # Minimum RVOL for "normal" confirmation (below this = weak, reduces confidence)
+    NORMAL_RELATIVE_VOLUME: float = 0.80
+
+    # ── NEW: MACD histogram momentum (Layer 8) ──────────────────────────────
+    # How many bars to look back when checking whether histogram is accelerating
+    MACD_MOMENTUM_LOOKBACK: int = 2  # Compare histogram[i] vs histogram[i-2]
+
+
+# ---------------------------------------------------------------------------
+# Helper – MACD histogram momentum direction (Layer 8)
+# ---------------------------------------------------------------------------
+
+def _macd_momentum_direction(
+    macd_histogram: list[Optional[float]],
+    current_idx:    int,
+    lookback:       int = 2,
+) -> Optional[str]:
+    """
+    Determines whether the MACD histogram is accelerating or decelerating.
+
+    We compare the absolute magnitude of the histogram at the current bar
+    vs. `lookback` bars ago:
+      - Growing absolute value → momentum is ACCELERATING (stronger conviction)
+      - Shrinking absolute value → momentum is DECELERATING (fading move)
+
+    Args:
+        macd_histogram: Full histogram series (can contain None in warm-up)
+        current_idx:    Current candle index
+        lookback:       Bars to look back (default: 2)
+
+    Returns:
+        'accelerating' | 'decelerating' | 'flat' | None
+    """
+    if current_idx < lookback:
+        return None
+
+    curr = macd_histogram[current_idx]
+    prev = macd_histogram[current_idx - lookback]
+
+    if curr is None or prev is None:
+        return None
+
+    diff = abs(curr) - abs(prev)
+
+    if diff > 0.5:    # Threshold prevents noise from triggering direction change
+        return "accelerating"
+    if diff < -0.5:
+        return "decelerating"
+    return "flat"
+
+
+# ---------------------------------------------------------------------------
+# Helper – Volume classification from relative volume value (Layer 9)
+# ---------------------------------------------------------------------------
+
+def _classify_volume(relative_volume: Optional[float]) -> str:
+    """
+    Classifies a relative volume value into a strength category.
+
+    Args:
+        relative_volume: RVOL = current_volume / avg_volume_20d
+                         (None if volume data is unavailable)
+
+    Returns:
+        'strong'    → RVOL >= 1.5  (50%+ above average — high conviction)
+        'above_avg' → RVOL >= 1.0  (at or above average)
+        'below_avg' → RVOL >= 0.5  (below average — weaker signal)
+        'very_low'  → RVOL <  0.5  (noise territory — block signal)
+        'unknown'   → No volume data available (don't block, treat as neutral)
+    """
+    if relative_volume is None:
+        return "unknown"
+    if relative_volume >= 1.5:
+        return "strong"
+    if relative_volume >= 1.0:
+        return "above_avg"
+    if relative_volume >= 0.5:
+        return "below_avg"
+    return "very_low"
 
 
 # ---------------------------------------------------------------------------
@@ -204,30 +286,34 @@ def _rsi_trending(
 # ---------------------------------------------------------------------------
 
 def _compute_confidence(
-    crossover:         str,
-    rsi:               float,
-    rsi_trend:         Optional[str],
-    macd_histogram:    Optional[float],
-    ema_gap_pct:       float,
-    confirmation_bars: int,
+    crossover:          str,
+    rsi:                float,
+    rsi_trend:          Optional[str],
+    macd_histogram:     Optional[float],
+    macd_momentum:      Optional[str],   # NEW: 'accelerating'|'decelerating'|'flat'
+    ema_gap_pct:        float,
+    confirmation_bars:  int,
+    volume_class:       str = "unknown",  # NEW: from _classify_volume()
 ) -> int:
     """
     Multi-factor confidence scoring (0–100).
 
     Factors:
       - Base score for confirmed multi-bar crossover
-      - RSI zone strength
-      - RSI trend alignment
-      - MACD histogram magnitude
+      - RSI zone strength + RSI trend alignment
+      - MACD histogram magnitude + momentum direction
       - EMA separation strength
+      - Volume strength (relative volume)
 
     Args:
         crossover:         'bullish' or 'bearish'
         rsi:               Current RSI value
         rsi_trend:         'up' | 'down' | 'flat' | None
         macd_histogram:    Current MACD histogram value (line − signal)
+        macd_momentum:     Is histogram accelerating or decelerating?
         ema_gap_pct:       EMA separation as a percentage
         confirmation_bars: How many bars confirmed (higher = more confidence)
+        volume_class:      Volume strength category from _classify_volume()
 
     Returns:
         Clamped integer score (0–100)
@@ -261,6 +347,12 @@ def _compute_confidence(
             else:
                 score -= 8    # Negative histogram weakens BUY
 
+        # --- MACD momentum direction (Layer 8) ---
+        if macd_momentum == "accelerating":
+            score += 12   # Histogram growing → strengthening bullish momentum
+        elif macd_momentum == "decelerating":
+            score -= 8    # Histogram shrinking → move may be exhausted
+
     elif crossover == "bearish":
         # --- RSI zone contribution ---
         if rsi > 70:
@@ -287,14 +379,30 @@ def _compute_confidence(
             else:
                 score -= 8    # Positive histogram weakens SELL
 
-    # --- EMA gap contribution (both directions) ---
-    # A wider EMA gap = stronger trend conviction
+        # --- MACD momentum direction (Layer 8) ---
+        if macd_momentum == "accelerating":
+            score += 12   # Histogram magnitude growing → strengthening bearish momentum
+        elif macd_momentum == "decelerating":
+            score -= 8    # Declining magnitude → sell pressure fading
+
+
     if ema_gap_pct >= 1.0:
         score += 10
     elif ema_gap_pct >= 0.5:
         score += 5
     elif ema_gap_pct < SignalConfig.MIN_EMA_SEPARATION_PCT:
-        score -= 15           # Tiny gap = probably noise
+        score -= 15
+
+    # --- Volume strength contribution (Layer 9 contribution) --- NEW
+    if volume_class == "strong":
+        score += 15      # High-volume breakout = strong conviction
+    elif volume_class == "above_avg":
+        score += 7       # Normal volume = small boost
+    elif volume_class == "below_avg":
+        score -= 8       # Below-average volume = weaker signal
+    elif volume_class == "very_low":
+        score -= 20      # Very low volume = likely false signal (hard block happens in Layer 9)
+    # "unknown" → no adjustment (volume data not available)
 
     return max(0, min(100, score))
 
@@ -304,14 +412,15 @@ def _compute_confidence(
 # ---------------------------------------------------------------------------
 
 def generate_signals(
-    timestamps:   list[str],
-    prices:       list[float],
-    ema_short:    list[Optional[float]],
-    ema_long:     list[Optional[float]],
-    rsi:          list[Optional[float]],
-    macd:         list[Optional[float]],
-    macd_signal:  list[Optional[float]],
-    config:       SignalConfig = SignalConfig(),
+    timestamps:       list[str],
+    prices:           list[float],
+    ema_short:        list[Optional[float]],
+    ema_long:         list[Optional[float]],
+    rsi:              list[Optional[float]],
+    macd:             list[Optional[float]],
+    macd_signal:      list[Optional[float]],
+    relative_volume:  Optional[list[Optional[float]]] = None,  # NEW: RVOL series
+    config:           SignalConfig = SignalConfig(),
 ) -> list[dict]:
     """
     Generates a high-quality signal for every candle in the series.
@@ -324,6 +433,8 @@ def generate_signals(
       Layer 5 → RSI momentum direction alignment
       Layer 6 → Signal cooldown enforcement
       Layer 7 → Minimum confidence gate
+      Layer 8 → MACD histogram momentum direction (accelerating vs decelerating)  ← NEW
+      Layer 9 → Volume spike confirmation (blocks very-low-volume signals)        ← NEW
 
     Args:
         timestamps:  ISO timestamp strings (aligned with all other lists)
@@ -355,7 +466,7 @@ def generate_signals(
                 f"Series length mismatch: 'prices' has {n} points but '{name}' has {len(series)}."
             )
 
-    logger.info(f"Generating improved signals for {n} candles (cooldown={config.COOLDOWN_BARS}, confirm={config.CONFIRMATION_BARS})")
+    logger.info(f"Generating improved signals for {n} candles (cooldown={config.COOLDOWN_BARS}, confirm={config.CONFIRMATION_BARS}, volume={'yes' if relative_volume else 'no'})")
 
     # Cooldown tracking: {Signal: candle_index_of_last_signal}
     last_signal_idx: dict[str, int] = {"BUY": -999, "SELL": -999}
@@ -367,6 +478,9 @@ def generate_signals(
         else None
         for i in range(n)
     ]
+
+    # Normalise relative_volume to list of Nones if not provided
+    rvol: list[Optional[float]] = relative_volume if relative_volume else [None] * n
 
     for i in range(n):
 
@@ -383,6 +497,7 @@ def generate_signals(
         macd_hist = macd_histogram[i]
         es_curr   = ema_short[i]
         el_curr   = ema_long[i]
+        rvol_curr = rvol[i] if i < len(rvol) else None
 
         # Skip if core indicators are not ready (warm-up period)
         if rsi_curr is None or es_curr is None or el_curr is None:
@@ -479,14 +594,35 @@ def generate_signals(
             results.append(hold_output)
             continue
 
-        # ── Compute confidence score ──
+        # ── Layer 8: MACD histogram momentum direction ── NEW
+        macd_momentum = _macd_momentum_direction(
+            macd_histogram, i, lookback=config.MACD_MOMENTUM_LOOKBACK
+        )
+        # Note: decelerating MACD does NOT hard-block — it reduces confidence.
+        # This preserves valid signals even when momentum is tapering slightly.
+
+        # ── Layer 9: Volume spike confirmation ── NEW
+        vol_class = _classify_volume(rvol_curr)
+
+        if vol_class == "very_low":
+            hold_output["reason"] = (
+                f"{sig_label} signal suppressed: volume is very low "
+                f"(RVOL={rvol_curr:.2f if rvol_curr else 'N/A'} < "
+                f"{config.MIN_RELATIVE_VOLUME}). Likely noise — no institutional interest."
+            )
+            results.append(hold_output)
+            continue
+
+        # ── Compute confidence score (now includes volume + momentum) ──
         confidence = _compute_confidence(
             crossover=crossover,
             rsi=rsi_curr,
             rsi_trend=rsi_trend,
             macd_histogram=macd_hist,
+            macd_momentum=macd_momentum,      # NEW
             ema_gap_pct=gap_pct,
             confirmation_bars=config.CONFIRMATION_BARS,
+            volume_class=vol_class,            # NEW
         )
 
         # ── Layer 7: Minimum confidence gate ──
@@ -502,13 +638,15 @@ def generate_signals(
         last_signal_idx[sig_label] = i
         signal_type = Signal.BUY if crossover == "bullish" else Signal.SELL
 
+        vol_str  = f"{rvol_curr:.2f}x avg" if rvol_curr is not None else "N/A"
+        hist_str = f"{macd_hist:.2f}" if macd_hist is not None else "N/A"
         reason = (
             f"{'Bullish' if crossover == 'bullish' else 'Bearish'} signal confirmed across "
             f"{config.CONFIRMATION_BARS} bars. "
-            f"Short EMA ({es_curr:.2f}) {'above' if crossover == 'bullish' else 'below'} "
-            f"Long EMA ({el_curr:.2f}) by {gap_pct:.2f}%. "
+            f"EMA gap = {gap_pct:.2f}%. "
             f"RSI = {rsi_curr:.1f} (trending {rsi_trend or 'flat'}). "
-            f"MACD histogram = {macd_hist:.2f if macd_hist is not None else 'N/A'}."
+            f"MACD histogram = {hist_str} ({macd_momentum or 'unknown'} momentum). "
+            f"Volume = {vol_str} ({vol_class})."
         )
 
         results.append({
