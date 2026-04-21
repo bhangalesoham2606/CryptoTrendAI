@@ -1,0 +1,93 @@
+/* ============================================================
+   CryptoTrend AI – Global Stylesheet
+   Tailwind base + custom design system tokens & animations
+   ============================================================ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Google Font fallback ── */
+@layer base {
+  html { font-family: 'Inter', system-ui, sans-serif; }
+  body {
+    background-color: #020817;
+    color: #f1f5f9;
+    min-height: 100vh;
+  }
+  * { box-sizing: border-box; }
+}
+
+/* ── Custom scrollbar ── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track  { background: #0a0f1e; }
+::-webkit-scrollbar-thumb  { background: #1a2744; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #6366f1; }
+
+/* ── Glassmorphism card base ── */
+@layer components {
+  .glass-card {
+    @apply rounded-2xl border border-white/[0.06] bg-white/[0.03] backdrop-blur-sm;
+    background: linear-gradient(135deg, rgba(255,255,255,0.05) 0%, rgba(255,255,255,0.02) 100%);
+  }
+
+  /* Signal badge pills */
+  .badge-buy  { @apply inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30; }
+  .badge-sell { @apply inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-500/20 text-red-400 border border-red-500/30; }
+  .badge-hold { @apply inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/30; }
+
+  /* Stat value display */
+  .stat-value { @apply font-mono text-2xl font-bold tracking-tight; }
+  .stat-label { @apply text-xs font-medium uppercase tracking-widest text-slate-400; }
+
+  /* Animated gradient text */
+  .gradient-text {
+    @apply bg-clip-text text-transparent;
+    background-image: linear-gradient(135deg, #818cf8 0%, #6366f1 50%, #a78bfa 100%);
+  }
+
+  /* Primary button */
+  .btn-primary {
+    @apply px-5 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 
+           bg-brand text-white hover:bg-brand-light active:scale-95
+           shadow-glow-brand hover:shadow-lg;
+  }
+
+  /* Select input */
+  .input-select {
+    @apply bg-navy-800 border border-white/10 rounded-xl px-4 py-2.5 text-sm
+           text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand/50
+           focus:border-brand/50 transition-all duration-200 cursor-pointer;
+  }
+}
+
+/* ── Loading skeleton shimmer ── */
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position:  200% 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.08) 50%, rgba(255,255,255,0.04) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s infinite;
+  border-radius: 8px;
+}
+
+/* ── Confidence bar fill animation ── */
+@keyframes barFill {
+  from { width: 0; }
+}
+.confidence-bar { animation: barFill 0.8s ease-out forwards; }
+
+/* ── Recharts tooltip override ── */
+.recharts-tooltip-wrapper .custom-tooltip {
+  background: rgba(10, 15, 30, 0.95) !important;
+  border: 1px solid rgba(255,255,255,0.08) !important;
+  border-radius: 12px !important;
+  padding: 10px 14px !important;
+}
+
+/* ── Subtle grid background ── */
+.bg-grid {
+  background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none' stroke='rgb(255 255 255 / 0.03)'%3e%3cpath d='M0 .5H31.5V32'/%3e%3c/svg%3e");
+}
